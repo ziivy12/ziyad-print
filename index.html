@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>محطة الطباعة السريعة — مدرسة زياد بن المهلب (5-8)</title>
+  <link rel="icon" type="image/png" href="assets/logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+</head>
+<body>
+  <!-- شريط الهوية العلوي -->
+  <div class="brand-accent-bar"></div>
+
+  <!-- الهيدر -->
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="school-brand">
+        <img src="assets/logo.png" alt="شعار مدرسة زياد بن المهلب (5-8)" class="school-logo" />
+        <div class="school-titles">
+          <h1>مدرسة زياد بن المهلب (5-8)</h1>
+          <p class="subtitle">محطة استقبال وإرسال ملفات الطباعة — بدون تسجيل دخول</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div id="connection-badge" class="status-badge connecting">
+          <span class="status-dot"></span>
+          <span id="connection-text">جاري تجهيز الاتصال...</span>
+        </div>
+        <button id="switch-mode-btn" class="btn btn-outline btn-sm" type="button">
+          إرسال ملف برمز
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <!-- ==================== وضع لابتوب المدرسة (الاستقبال) ==================== -->
+    <section id="receiver-view" class="view-section">
+      <div class="receiver-grid">
+        <!-- بطاقة الباركود والاتصال -->
+        <aside class="card qr-card">
+          <div class="card-header">
+            <h2>امسح الباركود لإرسال ملفاتك</h2>
+            <p class="muted">يعمل من أي جوال ومن أي شبكة إنترنت (واي فاي أو بيانات الجوال)</p>
+          </div>
+
+          <div class="qr-box-wrapper">
+            <div id="qrcode" class="qr-box" aria-label="رمز الاستجابة السريعة لإرسال الملفات"></div>
+            <div id="qr-loading" class="qr-loading">جاري إنشاء الباركود...</div>
+          </div>
+
+          <div class="room-code-box">
+            <span class="room-code-label">رمز الاتصال السريع:</span>
+            <div class="room-code-row">
+              <strong id="room-code-display" class="room-code-value" dir="ltr">------</strong>
+              <button id="copy-link-btn" class="btn btn-ghost btn-xs" type="button" title="نسخ رابط الإرسال">
+                نسخ الرابط
+              </button>
+              <button id="refresh-code-btn" class="btn btn-ghost btn-xs" type="button" title="تغيير رمز الاتصال">
+                تجديد الرمز
+              </button>
+            </div>
+          </div>
+
+          <div class="steps-list">
+            <div class="step-item">
+              <span class="step-num">1</span>
+              <span>افتح كاميرا الجوال وامسح الباركود أعلاه</span>
+            </div>
+            <div class="step-item">
+              <span class="step-num">2</span>
+              <span>اختر الملفات (أي صيغة وأي حجم) واضغط إرسال</span>
+            </div>
+            <div class="step-item">
+              <span class="step-num">3</span>
+              <span>ستصل الملفات هنا فوراً للطباعة أو الحفظ</span>
+            </div>
+          </div>
+
+          <div class="receiver-settings">
+            <label class="toggle-row">
+              <input type="checkbox" id="auto-download-toggle" />
+              <span class="toggle-slider"></span>
+              <span class="toggle-label">تحميل تلقائي للملفات فور وصولها</span>
+            </label>
+            <label class="toggle-row">
+              <input type="checkbox" id="sound-toggle" checked />
+              <span class="toggle-slider"></span>
+              <span class="toggle-label">صوت تنبيه عند وصول ملف جديد</span>
+            </label>
+          </div>
+
+          <div class="peers-counter">
+            <span>الأجهزة المتصلة حالياً:</span>
+            <strong id="connected-peers-count">0</strong>
+          </div>
+        </aside>
+
+        <!-- بطاقة الملفات المستلمة -->
+        <section class="card files-card">
+          <div class="card-header files-header">
+            <div>
+              <h2>الملفات المستلمة للطباعة <span id="files-count-badge" class="count-pill">0</span></h2>
+              <p class="muted">الملفات تُنقل مباشرة لهذا الجهاز ولا تُحفظ في أي خادم خارجي</p>
+            </div>
+            <button id="clear-all-btn" class="btn btn-danger-outline btn-sm" type="button" disabled>
+              مسح الكل
+            </button>
+          </div>
+
+          <!-- شريط التحميل الجاري -->
+          <div id="incoming-transfers" class="incoming-transfers"></div>
+
+          <!-- قائمة الملفات -->
+          <div id="files-list" class="files-list">
+            <div class="empty-state" id="empty-files-state">
+              <div class="empty-icon">🖨️</div>
+              <h3>بانتظار وصول الملفات</h3>
+              <p>بمجرد إرسال أي ملف من الجوال، سيظهر هنا فوراً مع زر للطباعة المباشرة والتحميل.</p>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ==================== وضع الجوال (الإرسال) ==================== -->
+    <section id="sender-view" class="view-section hidden">
+      <div class="sender-wrapper">
+        <div class="card sender-card">
+          <div class="sender-top-brand">
+            <img src="assets/logo.png" alt="شعار مدرسة زياد بن المهلب (5-8)" class="sender-logo" />
+            <h2>إرسال ملفات إلى لابتوب الطباعة</h2>
+            <p class="muted">مدرسة زياد بن المهلب (5-8)</p>
+          </div>
+
+          <!-- إدخال الرمز يدوياً (يظهر فقط إذا لم يكن هناك رمز في الرابط) -->
+          <div id="manual-room-box" class="manual-room-box hidden">
+            <label for="manual-room-input" class="field-label">أدخل رمز الاتصال الظاهر على لابتوب المدرسة:</label>
+            <div class="manual-room-row">
+              <input
+                type="text"
+                id="manual-room-input"
+                class="text-input code-input"
+                inputmode="numeric"
+                maxlength="6"
+                placeholder="مثال: 482916"
+                dir="ltr"
+              />
+              <button id="connect-room-btn" class="btn btn-primary" type="button">اتصال</button>
+            </div>
+          </div>
+
+          <!-- حالة الاتصال باللابتوب -->
+          <div id="sender-status-box" class="sender-status connecting">
+            <span class="status-dot"></span>
+            <span id="sender-status-text">جاري الاتصال بلابتوب المدرسة...</span>
+            <button id="sender-reconnect-btn" class="btn btn-ghost btn-xs hidden" type="button">إعادة المحاولة</button>
+          </div>
+
+          <!-- حقل اسم المرسل (اختياري) -->
+          <div class="field-group">
+            <label for="sender-name-input" class="field-label">اسمك (اختياري — لتمييز ملفاتك على شاشة الطباعة):</label>
+            <input
+              type="text"
+              id="sender-name-input"
+              class="text-input"
+              placeholder="مثال: أ. محمد أو الصف السابع"
+              maxlength="40"
+            />
+          </div>
+
+          <!-- منطقة اختيار الملفات -->
+          <label for="file-input" id="drop-zone" class="drop-zone">
+            <input type="file" id="file-input" multiple class="hidden-input" />
+            <div class="drop-icon">📎</div>
+            <strong>اضغط هنا لاختيار الملفات من جهازك</strong>
+            <span class="muted">يدعم جميع الصيغ (PDF، وورد، صور، عروض، فيديو...) وكل الأحجام</span>
+          </label>
+
+          <!-- قائمة الملفات المختارة للإرسال -->
+          <div id="selected-files-container" class="selected-files hidden">
+            <div class="selected-header">
+              <span>الملفات الجاهزة للإرسال (<strong id="selected-count">0</strong>)</span>
+              <button id="clear-selected-btn" class="btn btn-ghost btn-xs" type="button">إزالة الكل</button>
+            </div>
+            <div id="selected-files-list" class="selected-files-list"></div>
+          </div>
+
+          <!-- شريط تقدم الإرسال -->
+          <div id="sender-progress-box" class="progress-card hidden">
+            <div class="progress-info">
+              <span id="sender-progress-filename" class="truncate">جاري الإرسال...</span>
+              <strong id="sender-progress-percent" dir="ltr">0%</strong>
+            </div>
+            <div class="progress-track">
+              <div id="sender-progress-bar" class="progress-fill" style="width: 0%"></div>
+            </div>
+            <div class="progress-meta">
+              <span id="sender-progress-bytes" dir="ltr">0 MB / 0 MB</span>
+              <span id="sender-progress-speed" dir="ltr"></span>
+            </div>
+          </div>
+
+          <!-- رسالة النجاح -->
+          <div id="sender-success-box" class="success-banner hidden">
+            <div class="success-icon">✅</div>
+            <div>
+              <strong>تم إرسال الملفات بنجاح!</strong>
+              <p>يمكنك الآن طباعتها مباشرة من لابتوب المدرسة.</p>
+            </div>
+          </div>
+
+          <!-- زر الإرسال -->
+          <button id="send-files-btn" class="btn btn-primary btn-lg btn-block" type="button" disabled>
+            إرسال الملفات للطباعة
+          </button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <p>مدرسة زياد بن المهلب (5-8) — المديرية العامة للتعليم بمحافظة شمال الباطنة</p>
+      <p class="footer-note">نقل مباشر ومشفّر بين الأجهزة (P2P) — لا يتطلب تسجيل دخول</p>
+    </div>
+  </footer>
+
+  <!-- إشعار منبثق (Toast) -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
