@@ -488,7 +488,7 @@
 
     els.receiverView.classList.add('hidden');
     els.senderView.classList.remove('hidden');
-    els.switchModeBtn.textContent = 'شاشة الاستقبال (للابتوب)';
+    els.switchModeBtn.textContent = 'شاشة الاستقبال (للكمبيوتر)';
 
     // استرجاع اسم المرسل المحفوظ على جواله
     const savedName = localStorage.getItem('zbm_sender_name') || '';
@@ -500,8 +500,8 @@
       connectToSchoolLaptop(targetRoomCode);
     } else {
       els.manualRoomBox.classList.remove('hidden');
-      setHeaderStatus('connecting', 'أدخل رمز اللابتوب');
-      setSenderStatus('connecting', 'أدخل رمز الاتصال الظاهر على لابتوب المدرسة ثم اضغط اتصال');
+      setHeaderStatus('connecting', 'أدخل رمز الكمبيوتر');
+      setSenderStatus('connecting', 'أدخل رمز الاتصال الظاهر على كمبيوتر المدرسة ثم اضغط اتصال');
     }
     updateSendButtonState();
   }
@@ -514,7 +514,7 @@
     }
 
     destroyPeer();
-    setHeaderStatus('connecting', 'جاري الاتصال باللابتوب...');
+    setHeaderStatus('connecting', 'جاري الاتصال بالكمبيوتر...');
     setSenderStatus('connecting', `جاري الاتصال بمحطة الطباعة (${targetRoomCode})...`);
 
     peer = new Peer(PEER_CONFIG);
@@ -527,15 +527,15 @@
 
       const timeoutId = setTimeout(() => {
         if (!senderConn || !senderConn.open) {
-          setHeaderStatus('error', 'لم يتم العثور على اللابتوب');
-          setSenderStatus('error', 'تأكد أن صفحة الاستقبال مفتوحة على لابتوب المدرسة وأن الرمز صحيح', true);
+          setHeaderStatus('error', 'لم يتم العثور على الكمبيوتر');
+          setSenderStatus('error', 'تأكد أن صفحة الاستقبال مفتوحة على كمبيوتر المدرسة وأن الرمز صحيح', true);
         }
       }, 12000);
 
       senderConn.on('open', () => {
         clearTimeout(timeoutId);
-        setHeaderStatus('connected', 'متصل بلابتوب المدرسة');
-        setSenderStatus('connected', 'متصل بلابتوب المدرسة وجاهز للإرسال ✓');
+        setHeaderStatus('connected', 'متصل بكمبيوتر المدرسة');
+        setSenderStatus('connected', 'متصل بكمبيوتر المدرسة وجاهز للإرسال ✓');
         els.manualRoomBox.classList.add('hidden');
         updateSendButtonState();
       });
@@ -549,15 +549,15 @@
 
       senderConn.on('close', () => {
         clearTimeout(timeoutId);
-        setHeaderStatus('error', 'انقطع الاتصال باللابتوب');
-        setSenderStatus('error', 'انقطع الاتصال بلابتوب المدرسة', true);
+        setHeaderStatus('error', 'انقطع الاتصال بالكمبيوتر');
+        setSenderStatus('error', 'انقطع الاتصال بكمبيوتر المدرسة', true);
         updateSendButtonState();
       });
 
       senderConn.on('error', () => {
         clearTimeout(timeoutId);
         setHeaderStatus('error', 'خطأ في الاتصال');
-        setSenderStatus('error', 'تعذر الاتصال بلابتوب المدرسة، حاول مجدداً', true);
+        setSenderStatus('error', 'تعذر الاتصال بكمبيوتر المدرسة، حاول مجدداً', true);
         updateSendButtonState();
       });
     });
