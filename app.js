@@ -11,10 +11,6 @@
     config: {
       iceServers: [
         { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-        { urls: 'stun:stun2.l.google.com:19302' },
-        { urls: 'stun:stun3.l.google.com:19302' },
-        { urls: 'stun:stun4.l.google.com:19302' },
         { urls: 'stun:global.stun.twilio.com:3478' }
       ]
     }
@@ -72,6 +68,7 @@
   let peer = null;
   let currentRoomCode = '';
   let activeConnections = new Map(); // receiver: peerId -> conn
+  const receivedIds = new Set();
   let receivedFiles = []; // { id, name, size, mime, senderName, url, time }
   let incomingStates = new Map(); // peerId -> { meta, chunks, receivedBytes, startTime, cardEl }
 
@@ -80,7 +77,14 @@
   let targetRoomCode = '';
   let selectedFiles = [];
   let isSending = false;
-  let pendingAckResolver = null;
+  let pendingAck = null; // { id, resolve, reject }
+  let relayListener = null; // الكمبيوتر: مستمع المسار الاحتياطي
+  let relayReady = false;
+  let receiverRetries = 0;
+  let dialAttempt = null; // الجوال: محاولة الاتصال الجارية
+  let reconnectTimer = null;
+  let reconnectCount = 0;
+  let preferRelay = false; // بعد انقطاع الاتصال المباشر نبدأ بالمسار الاحتياطي فوراً
 
   // ==================== أدوات مساعدة ====================
   function generateRoomCode() {
@@ -171,9 +175,20 @@
   }
 
   function destroyPeer() {
+    clearTimeout(reconnectTimer);
+    if (dialAttempt) {
+      dialAttempt.cancel();
+      dialAttempt = null;
+    }
+    if (relayListener) {
+      relayListener.close();
+      relayListener = null;
+      relayReady = false;
+    }
     if (senderConn) {
-      try { senderConn.close(); } catch {}
+      const old = senderConn;
       senderConn = null;
+      try { old.close(); } catch {}
     }
     activeConnections.forEach((c) => {
       try { c.close(); } catch {}
@@ -206,31 +221,58 @@
     renderQRCode(currentRoomCode);
     setHeaderStatus('connecting', 'جاري تجهيز محطة الاستقبال...');
 
-    peer = new Peer(PEER_PREFIX + currentRoomCode, PEER_CONFIG);
-
-    peer.on('open', () => {
-      setHeaderStatus('connected', 'متصل وجاهز للاستقبال');
-    });
-
-    peer.on('connection', (conn) => {
-      handleIncomingConnection(conn);
-    });
-
-    peer.on('disconnected', () => {
-      setHeaderStatus('connecting', 'إعادة الاتصال بالخادم...');
-      setTimeout(() => {
-        if (peer && !peer.destroyed) peer.reconnect();
-      }, 1500);
-    });
-
-    peer.on('error', (err) => {
-      console.error('Peer error:', err);
-      if (err.type === 'unavailable-id') {
-        startReceiverMode(true);
-        return;
+    receiverRetries = 0;
+    relayListener = PrintRelay.listen(currentRoomCode, {
+      onConnection: handleIncomingConnection,
+      onStatus: (ok) => {
+        relayReady = ok;
+        updateReceiverStatus();
       }
-      setHeaderStatus('error', 'تعذر الاتصال — تحقق من الإنترنت');
     });
+    openReceiverPeer();
+  }
+
+  function updateReceiverStatus() {
+    if (mode !== 'receiver') return;
+    if (relayReady || (peer && peer.open)) setHeaderStatus('connected', 'متصل وجاهز للاستقبال');
+    else if (navigator.onLine === false) setHeaderStatus('error', 'لا يوجد إنترنت — سيعود الاتصال تلقائياً');
+    else setHeaderStatus('connecting', 'جاري إعادة الاتصال...');
+  }
+
+  function openReceiverPeer() {
+    if (peer) {
+      const old = peer;
+      peer = null;
+      try { old.destroy(); } catch {}
+    }
+    const p = new Peer(PEER_PREFIX + currentRoomCode, PEER_CONFIG);
+    peer = p;
+
+    p.on('open', () => {
+      receiverRetries = 0;
+      updateReceiverStatus();
+    });
+    p.on('connection', handleIncomingConnection);
+    p.on('disconnected', () => { if (p === peer) updateReceiverStatus(); });
+    p.on('error', (err) => {
+      if (p !== peer) return;
+      console.error('Peer error:', err);
+      // الرمز محجوز مؤقتاً من الجلسة السابقة: نبقيه كما هو (المسار الاحتياطي يعمل به) ويعيد الحارس المحاولة
+      updateReceiverStatus();
+    });
+  }
+
+  // حارس الاتصال: يعيد الربط بعد سكون الكمبيوتر أو انقطاع الإنترنت مع بقاء نفس الرمز
+  function receiverWatchdog() {
+    if (mode !== 'receiver' || !peer) return;
+    if (peer.destroyed) {
+      // تباعد المحاولات عند تكرار الفشل
+      receiverRetries += 1;
+      if (receiverRetries <= 6 || receiverRetries % 6 === 0) openReceiverPeer();
+    } else if (peer.disconnected) {
+      try { peer.reconnect(); } catch { openReceiverPeer(); }
+    }
+    updateReceiverStatus();
   }
 
   function renderQRCode(code) {
@@ -248,10 +290,8 @@
   }
 
   function handleIncomingConnection(conn) {
-    activeConnections.set(conn.peer, conn);
-    updatePeersCount();
-
     conn.on('open', () => {
+      activeConnections.set(conn.peer, conn);
       updatePeersCount();
       showToast('تم اتصال جوال جديد بمحطة الطباعة', 'success');
     });
@@ -260,17 +300,14 @@
       handleReceiverData(conn, data);
     });
 
-    conn.on('close', () => {
+    const drop = () => {
+      if (activeConnections.get(conn.peer) !== conn) return;
       activeConnections.delete(conn.peer);
       cleanupIncomingState(conn.peer);
       updatePeersCount();
-    });
-
-    conn.on('error', () => {
-      activeConnections.delete(conn.peer);
-      cleanupIncomingState(conn.peer);
-      updatePeersCount();
-    });
+    };
+    conn.on('close', drop);
+    conn.on('error', drop);
   }
 
   function updatePeersCount() {
@@ -302,6 +339,19 @@
       } else if (data.type === 'file-done') {
         const state = incomingStates.get(conn.peer);
         if (!state) return;
+        // ملف أعيد إرساله لأن تأكيده ضاع مع الانقطاع: نؤكد دون تكراره
+        if (receivedIds.has(state.meta.id)) {
+          cleanupIncomingState(conn.peer);
+          try { conn.send({ type: 'file-ack', id: state.meta.id }); } catch {}
+          return;
+        }
+        // لا نقبل ملفاً ناقصاً
+        if (state.receivedBytes !== state.meta.size) {
+          cleanupIncomingState(conn.peer);
+          try { conn.send({ type: 'file-nack', id: state.meta.id }); } catch {}
+          return;
+        }
+        receivedIds.add(state.meta.id);
         const blob = new Blob(state.chunks, { type: state.meta.mime || 'application/octet-stream' });
         const url = URL.createObjectURL(blob);
         const fileRecord = {
@@ -516,57 +566,117 @@
     destroyPeer();
     setHeaderStatus('connecting', 'جاري الاتصال بالكمبيوتر...');
     setSenderStatus('connecting', `جاري الاتصال بمحطة الطباعة (${targetRoomCode})...`);
+    updateSendButtonState();
 
-    peer = new Peer(PEER_CONFIG);
+    // نجرب الاتصال المباشر، وإن تأخر أو فشل نبدأ المسار الاحتياطي؛ أول مسار ينجح يُعتمد
+    let settled = false;
+    let relayDial = null;
+    const p = new Peer(PEER_CONFIG);
+    peer = p;
 
-    peer.on('open', () => {
-      senderConn = peer.connect(PEER_PREFIX + targetRoomCode, {
-        reliable: true,
-        serialization: 'binary'
-      });
-
-      const timeoutId = setTimeout(() => {
-        if (!senderConn || !senderConn.open) {
-          setHeaderStatus('error', 'لم يتم العثور على الكمبيوتر');
-          setSenderStatus('error', 'تأكد أن صفحة الاستقبال مفتوحة على كمبيوتر المدرسة وأن الرمز صحيح', true);
-        }
-      }, 12000);
-
-      senderConn.on('open', () => {
-        clearTimeout(timeoutId);
-        setHeaderStatus('connected', 'متصل بكمبيوتر المدرسة');
-        setSenderStatus('connected', 'متصل بكمبيوتر المدرسة وجاهز للإرسال ✓');
-        els.manualRoomBox.classList.add('hidden');
-        updateSendButtonState();
-      });
-
-      senderConn.on('data', (msg) => {
-        if (msg && msg.type === 'file-ack' && pendingAckResolver) {
-          pendingAckResolver();
-          pendingAckResolver = null;
+    const stopDirect = () => {
+      if (peer === p) peer = null;
+      try { p.destroy(); } catch {}
+    };
+    const startRelay = () => {
+      if (settled || relayDial) return;
+      relayDial = PrintRelay.dial(targetRoomCode, {
+        onOpen: (conn) => {
+          if (settled) { conn.close(); return; }
+          settle(conn);
+          stopDirect();
         }
       });
+    };
+    const relayTimer = setTimeout(startRelay, preferRelay ? 0 : 3500);
+    const failTimer = setTimeout(() => {
+      attempt.cancel();
+      stopDirect();
+      setHeaderStatus('error', 'لم يتم العثور على الكمبيوتر');
+      setSenderStatus('error', 'تأكد أن صفحة الاستقبال مفتوحة على كمبيوتر المدرسة وأن الرمز صحيح', true);
+      scheduleReconnect();
+    }, 25000);
+    const attempt = {
+      cancel() {
+        settled = true;
+        clearTimeout(relayTimer);
+        clearTimeout(failTimer);
+        if (relayDial) relayDial.cancel();
+      }
+    };
+    dialAttempt = attempt;
 
-      senderConn.on('close', () => {
-        clearTimeout(timeoutId);
-        setHeaderStatus('error', 'انقطع الاتصال بالكمبيوتر');
-        setSenderStatus('error', 'انقطع الاتصال بكمبيوتر المدرسة', true);
-        updateSendButtonState();
-      });
+    function settle(conn) {
+      settled = true;
+      clearTimeout(relayTimer);
+      clearTimeout(failTimer);
+      if (relayDial && !conn.isRelay) relayDial.cancel();
+      dialAttempt = null;
+      attachSenderConn(conn);
+    }
 
-      senderConn.on('error', () => {
-        clearTimeout(timeoutId);
-        setHeaderStatus('error', 'خطأ في الاتصال');
-        setSenderStatus('error', 'تعذر الاتصال بكمبيوتر المدرسة، حاول مجدداً', true);
-        updateSendButtonState();
+    p.on('open', () => {
+      if (settled) return;
+      const conn = p.connect(PEER_PREFIX + targetRoomCode, { reliable: true, serialization: 'binary' });
+      conn.on('open', () => {
+        if (settled) { conn.close(); return; }
+        settle(conn);
       });
     });
 
-    peer.on('error', (err) => {
+    p.on('error', (err) => {
       console.error('Sender peer error:', err);
-      setHeaderStatus('error', 'تعذر الاتصال');
-      setSenderStatus('error', 'تعذر الاتصال بمحطة الطباعة — تأكد من الرمز والإنترنت', true);
+      startRelay();
     });
+  }
+
+  function attachSenderConn(conn) {
+    senderConn = conn;
+    reconnectCount = 0;
+    setHeaderStatus('connected', 'متصل بكمبيوتر المدرسة');
+    setSenderStatus('connected', 'متصل بكمبيوتر المدرسة وجاهز للإرسال ✓');
+    els.manualRoomBox.classList.add('hidden');
+    updateSendButtonState();
+
+    conn.on('data', (msg) => {
+      if (!pendingAck || !msg || msg.id !== pendingAck.id) return;
+      if (msg.type === 'file-ack') pendingAck.resolve();
+      else if (msg.type === 'file-nack') pendingAck.reject(new Error('وصل الملف ناقصاً'));
+    });
+
+    const lost = () => {
+      if (senderConn !== conn) return;
+      senderConn = null;
+      if (!conn.isRelay) preferRelay = true;
+      if (pendingAck) pendingAck.reject(new Error('انقطع الاتصال'));
+      setHeaderStatus('connecting', 'جاري إعادة الاتصال...');
+      setSenderStatus('connecting', 'انقطع الاتصال — جاري إعادة الاتصال تلقائياً...');
+      updateSendButtonState();
+      scheduleReconnect();
+    };
+    conn.on('close', lost);
+    conn.on('error', () => { lost(); try { conn.close(); } catch {} });
+  }
+
+  function scheduleReconnect() {
+    clearTimeout(reconnectTimer);
+    if (mode !== 'sender' || reconnectCount >= 5) return;
+    reconnectCount += 1;
+    reconnectTimer = setTimeout(() => connectToSchoolLaptop(targetRoomCode), 1000 * reconnectCount);
+  }
+
+  function dropSenderConn() {
+    const conn = senderConn;
+    if (conn) { try { conn.close(); } catch {} }
+  }
+
+  // ينتظر عودة الاتصال أثناء الإرسال
+  async function waitForConnection(ms = 90000) {
+    const end = Date.now() + ms;
+    while (!(senderConn && senderConn.open)) {
+      if (Date.now() > end) throw new Error('تعذر الاتصال بكمبيوتر المدرسة');
+      await new Promise((r) => setTimeout(r, 300));
+    }
   }
 
   function addSelectedFiles(fileList) {
@@ -612,26 +722,32 @@
         : 'إرسال الملفات للطباعة';
   }
 
-  async function waitForBufferDrain(conn) {
-    const dc = conn.dataChannel;
-    if (!dc || dc.bufferedAmount <= MAX_BUFFERED_AMOUNT) return;
-    await new Promise((resolve) => {
-      let resolved = false;
-      const done = () => {
-        if (resolved) return;
-        resolved = true;
-        dc.removeEventListener('bufferedamountlow', done);
-        resolve();
-      };
-      dc.bufferedAmountLowThreshold = 512 * 1024;
-      dc.addEventListener('bufferedamountlow', done);
-      setTimeout(done, 120);
-    });
+  // ينتظر تفريغ الذاكرة المؤقتة فعلياً حتى لا يسبق شريط التقدم ما وصل للكمبيوتر
+  async function waitForBufferDrain(conn, limit = MAX_BUFFERED_AMOUNT) {
+    if (conn.isRelay) return conn.drain();
+    const pending = () => (conn.dataChannel ? conn.dataChannel.bufferedAmount : 0) + (conn.bufferSize || 0) * CHUNK_SIZE;
+    let last = pending();
+    let lastProgress = Date.now();
+    while (conn.open && pending() > limit) {
+      await new Promise((r) => setTimeout(r, 40));
+      const now = pending();
+      if (now !== last) {
+        last = now;
+        lastProgress = Date.now();
+      } else if (Date.now() - lastProgress > 15000) {
+        throw new Error('توقف نقل البيانات');
+      }
+    }
   }
 
-  async function sendSingleFile(file, fileIndex, totalFiles, senderName) {
-    const id = `${Date.now()}-${fileIndex}`;
-    senderConn.send({
+  async function sendSingleFile(file, id, fileIndex, totalFiles, senderName) {
+    const conn = senderConn;
+    if (conn.isRelay && file.size > PrintRelay.MAX_FILE) {
+      const err = new Error(`شبكتك لا تسمح بالاتصال المباشر، والحد الأقصى للملف حينها ${formatBytes(PrintRelay.MAX_FILE)}. اتصل بواي فاي المدرسة للملفات الأكبر`);
+      err.fatal = true;
+      throw err;
+    }
+    conn.send({
       type: 'file-meta',
       id,
       name: file.name,
@@ -640,40 +756,66 @@
       senderName
     });
 
+    const chunkSize = conn.isRelay ? PrintRelay.CHUNK_SIZE : CHUNK_SIZE;
     const startTime = performance.now();
     let offset = 0;
 
     els.senderProgressFilename.textContent = `(${fileIndex + 1}/${totalFiles}) ${file.name}`;
 
     while (offset < file.size) {
-      if (!senderConn || !senderConn.open) {
-        throw new Error('انقطع الاتصال أثناء الإرسال');
+      await waitForBufferDrain(conn);
+      if (!conn.open) throw new Error('انقطع الاتصال أثناء الإرسال');
+
+      let buffer;
+      try {
+        buffer = await file.slice(offset, offset + chunkSize).arrayBuffer();
+      } catch {
+        const err = new Error(`تعذرت قراءة الملف: ${file.name}`);
+        err.fatal = true;
+        throw err;
       }
-
-      await waitForBufferDrain(senderConn);
-
-      const slice = file.slice(offset, offset + CHUNK_SIZE);
-      const buffer = await slice.arrayBuffer();
-      senderConn.send(buffer);
+      if (!conn.open) throw new Error('انقطع الاتصال أثناء الإرسال');
+      conn.send(buffer);
 
       offset += buffer.byteLength;
-      const pct = file.size > 0 ? Math.min(100, Math.round((offset / file.size) * 100)) : 100;
+      const pct = Math.min(100, Math.round((offset / file.size) * 100));
       const elapsedSec = Math.max(0.1, (performance.now() - startTime) / 1000);
-      const speed = offset / elapsedSec;
 
       els.senderProgressPercent.textContent = `${pct}%`;
       els.senderProgressBar.style.width = `${pct}%`;
       els.senderProgressBytes.textContent = `${formatBytes(offset)} / ${formatBytes(file.size)}`;
-      els.senderProgressSpeed.textContent = `${formatBytes(speed)}/s`;
+      els.senderProgressSpeed.textContent = `${formatBytes(offset / elapsedSec)}/s`;
     }
 
-    // انتظار تأكيد الاستلام من اللابتوب
-    const ackPromise = new Promise((resolve) => {
-      pendingAckResolver = resolve;
-      setTimeout(resolve, 6000); // مهلة أمان
-    });
-    senderConn.send({ type: 'file-done', id });
-    await ackPromise;
+    await waitForBufferDrain(conn, 0);
+    if (!conn.open) throw new Error('انقطع الاتصال أثناء الإرسال');
+
+    // لا يُعدّ الملف مُرسلاً إلا بعد تأكيد الكمبيوتر
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('لم يصل تأكيد الاستلام')), 30000);
+      pendingAck = {
+        id,
+        resolve: () => { clearTimeout(timer); resolve(); },
+        reject: (e) => { clearTimeout(timer); reject(e); }
+      };
+      conn.send({ type: 'file-done', id });
+    }).finally(() => { pendingAck = null; });
+  }
+
+  // يعيد إرسال الملف تلقائياً إذا انقطع الاتصال في منتصفه
+  async function sendFileWithRetry(file, id, index, total, senderName) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await waitForConnection();
+        await sendSingleFile(file, id, index, total, senderName);
+        return;
+      } catch (err) {
+        console.error(err);
+        if (err.fatal || attempt >= 4) throw err;
+        dropSenderConn(); // يبدأ اتصالاً جديداً
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
   }
 
   async function handleSendAllFiles() {
@@ -693,10 +835,13 @@
     try {
       const queue = [...selectedFiles];
       for (let i = 0; i < queue.length; i++) {
-        await sendSingleFile(queue[i], i, queue.length, senderName);
+        const id = `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 8)}`;
+        await sendFileWithRetry(queue[i], id, i, queue.length, senderName);
+        // نزيل ما تأكد وصوله حتى لا يتكرر عند إعادة المحاولة
+        selectedFiles = selectedFiles.filter((f) => f !== queue[i]);
+        renderSelectedFiles();
       }
 
-      selectedFiles = [];
       els.fileInput.value = '';
       renderSelectedFiles();
       els.senderProgressBox.classList.add('hidden');
@@ -705,8 +850,10 @@
     } catch (err) {
       console.error(err);
       showToast(err.message || 'حدث خطأ أثناء الإرسال', 'error');
+      els.senderProgressBox.classList.add('hidden');
     } finally {
       isSending = false;
+      renderSelectedFiles();
       updateSendButtonState();
     }
   }
@@ -770,6 +917,7 @@
     });
 
     els.senderReconnectBtn.addEventListener('click', () => {
+      reconnectCount = 0;
       if (targetRoomCode) connectToSchoolLaptop(targetRoomCode);
     });
 
@@ -812,6 +960,18 @@
   // ==================== بدء التشغيل ====================
   function init() {
     bindEvents();
+    setInterval(receiverWatchdog, 5000);
+    window.addEventListener('online', receiverWatchdog);
+    window.addEventListener('offline', updateReceiverStatus);
+    // عند الرجوع للصفحة من الكاميرا أو تطبيق آخر نعيد الاتصال إن كان قد انقطع
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      receiverWatchdog();
+      if (mode === 'sender' && targetRoomCode && !senderConn && !dialAttempt) {
+        reconnectCount = 0;
+        connectToSchoolLaptop(targetRoomCode);
+      }
+    });
     const params = new URLSearchParams(window.location.search);
     const roomFromUrl = params.get('room');
     if (roomFromUrl) {

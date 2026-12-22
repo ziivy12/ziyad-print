@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
-  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="vendor/peerjs.min.js"></script>
+  <script src="vendor/qrcode.min.js"></script>
 </head>
 <body>
   <!-- شريط الهوية العلوي -->
@@ -107,7 +107,7 @@
           <div class="card-header files-header">
             <div>
               <h2>الملفات المستلمة للطباعة <span id="files-count-badge" class="count-pill">0</span></h2>
-              <p class="muted">الملفات تُنقل مباشرة لهذا الجهاز ولا تُحفظ في أي خادم خارجي</p>
+              <p class="muted">الملفات تُنقل مشفّرة لهذا الجهاز ولا تُحفظ في أي خادم خارجي</p>
             </div>
             <button id="clear-all-btn" class="btn btn-danger-outline btn-sm" type="button" disabled>
               مسح الكل
@@ -228,13 +228,15 @@
   <footer class="site-footer">
     <div class="container">
       <p>مدرسة زياد بن المهلب (5-8) — المديرية العامة للتعليم بمحافظة شمال الباطنة</p>
-      <p class="footer-note">نقل مباشر ومشفّر بين الأجهزة (P2P) — لا يتطلب تسجيل دخول</p>
+      <p class="footer-note">نقل مشفّر بين الأجهزة دون تخزين — لا يتطلب تسجيل دخول</p>
     </div>
   </footer>
 
   <!-- إشعار منبثق (Toast) -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="app.js"></script>
+  <script src="vendor/supabase.js"></script>
+  <script src="relay.js?v=2"></script>
+  <script src="app.js?v=2"></script>
 </body>
 </html>
